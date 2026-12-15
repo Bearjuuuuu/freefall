@@ -47,6 +47,14 @@ class Hub:
         self.sessions = set()
 
     async def websocket(self, ws):
+        if getattr(self.cfg, "local_only", False):
+            from ..local_only import token_ok
+
+            auth = ws.request.headers.get("Authorization", "")
+            presented = auth[7:] if isinstance(auth, str) and auth[:7].lower() == "bearer " else None
+            if not token_ok(presented):
+                await ws.close(1008, "local-only mode: missing or wrong brain token")
+                return
         if ws.request.path != "/v1/session":
             await ws.close(1008, "expected /v1/session")
             return
@@ -83,8 +91,9 @@ class Hub:
                         code="bad_event",
                         message="Invalid event or busy session",
                     )
-        except (ValueError, TypeError, KeyError, IndexError, RecursionError, TimeoutError):
-            await ws.close(1008, "invalid session.create or missing consent")
+        except (ValueError, TypeError, KeyError, IndexError, RecursionError, TimeoutError) as exc:
+            reason = str(exc) if "local-only" in str(exc) else "invalid session.create or missing consent"
+            await ws.close(1008, reason[:123])
         except ConnectionClosed:
             pass
         finally:
@@ -176,6 +185,11 @@ def ws_logger() -> logging.Logger:
 
 
 async def serve(host, port, cfg):
+    if getattr(cfg, "local_only", False):
+        from ..local_only import ensure_token, require_loopback_host
+
+        require_loopback_host(host, "the brain server")
+        ensure_token()
     hub = Hub(cfg)
     path = socket_path(port)
     async with listen(hub.websocket, host, port, max_size=8 << 20, origins=[None], logger=ws_logger()):

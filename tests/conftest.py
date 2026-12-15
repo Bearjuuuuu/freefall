@@ -134,3 +134,13 @@ def _tests_do_not_depend_on_the_host(request: pytest.FixtureRequest, monkeypatch
     yield
     if problems:
         pytest.fail("this test depends on the OS it runs on:\n  " + "\n  ".join(sorted(set(problems))))
+
+
+@pytest.fixture(autouse=True)
+def _local_only_disarmed():
+    """Keep local-only's process-wide switch from leaking between tests."""
+    from freefall.local_only import arm
+
+    arm(False)
+    yield
+    arm(False)

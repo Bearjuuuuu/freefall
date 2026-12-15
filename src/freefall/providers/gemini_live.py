@@ -251,6 +251,12 @@ class GeminiLiveSession:
         """Open the WebSocket, send `setup`, and wait for `setupComplete`."""
         self._closed = False
         url = build_ws_url(self.base_url)
+        from ..local_only import LocalOnlyError, guard
+
+        try:
+            guard(url, "the Gemini Live endpoint")
+        except LocalOnlyError as exc:
+            raise ProviderError(str(exc)) from None
         ssl_ctx = ssl.create_default_context(cafile=certifi.where()) if url.startswith("wss://") else None
         self._ws_cm = connect(
             url,

@@ -56,7 +56,24 @@ def _config_from_args(args) -> Config:
     if getattr(args, "exclude_app", None):
         cfg.exclude_bundle_ids = list(cfg.exclude_bundle_ids) + list(args.exclude_app)
     _apply_key_envs(cfg, getattr(args, "key_env", None))
+    # The flag only turns the mode on. FREEFALL_LOCAL_ONLY=0 still turns it off
+    # for the process the app starts, because the environment is applied first
+    # and this flag is absent when the switch is off.
+    if getattr(args, "local_only", False):
+        cfg.local_only = True
     return cfg
+
+
+def _prepare_local_only(cfg: Config) -> bool:
+    """Arm local-only checks. False means the command should exit 2."""
+    from .local_only import LocalOnlyError, prepare
+
+    try:
+        prepare(cfg)
+    except LocalOnlyError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return False
+    return True
 
 
 def _key_vendor(spec: str) -> str | None:
@@ -554,6 +571,8 @@ def _port_open(host: str, port: int) -> bool:
 
 def cmd_doctor(args) -> int:
     cfg = _config_from_args(args)
+    if not _prepare_local_only(cfg):
+        return 2
     print(f"freefall {__version__} doctor\n")
     print("Permissions (granted to the app that runs this terminal):")
     perms = _perm_checks()
@@ -592,7 +611,10 @@ def cmd_doctor(args) -> int:
     local = asyncio.run(_local_servers(cfg))
     for vendor, status in local:
         print(f"  {vendor:<18} {status}")
-    print(f"\nConfigured: provider={cfg.provider} decider={cfg.decider} stt={cfg.stt}")
+    print(
+        f"\nConfigured: provider={cfg.provider} decider={cfg.decider} stt={cfg.stt}"
+        + (" local-only" if cfg.local_only else "")
+    )
     selection = (None, None) if sys.platform == "win32" else app_selection()
     for line in selected_key_report(cfg, *selection):
         print(line)
@@ -602,7 +624,9 @@ def cmd_doctor(args) -> int:
     else:
         how = "Freefall.app starts one by itself; by hand: freefall serve"
     print("Brain on 127.0.0.1:8765: " + ("running" if brain_up else f"not running ({how})"))
-    if args.ping:
+    if args.ping and cfg.local_only:
+        print("\nPing skipped: local-only mode does not call cloud models.")
+    elif args.ping:
         print("\nPing (tiny text request, a fraction of a cent each):")
         specs = args.ping_spec or [s for v, s in DEFAULT_PING_MODELS.items() if cfg.api_key(v)]
         for spec in specs:
@@ -611,7 +635,10 @@ def cmd_doctor(args) -> int:
     print(f"Pointer lane: {point_line}")
     voice_line, voice_fix = voice_check(cfg)
     print(f"Voice (speech-to-text): {voice_line}")
-    plan_line, plan_fix = chatgpt_plan_check(cfg)
+    if cfg.local_only:
+        plan_line, plan_fix = "off (Codex sends screenshots and text to OpenAI)", None
+    else:
+        plan_line, plan_fix = chatgpt_plan_check(cfg)
     print(f"ChatGPT plan: {plan_line}")
     keys = {v for v in KEY_ENV_FOR if cfg.api_key(v)}
     up = _local_up(local)
@@ -720,7 +747,7 @@ async def _run_async(args, cfg: Config) -> int:
         mode=cfg.risk_check,
         confirm=terminal_confirm,
         live=live,
-        confirmations=cfg.confirmations and not getattr(args, "no_confirm", False),
+        confirmations=cfg.confirmations and not (getattr(args, "no_confirm", False) and not cfg.local_only),
         fast_path=cfg.risk_fast_path,
     )
     tasks = TaskStore(Path(cfg.data_dir) / "tasks.sqlite", session=tele.session_id)
@@ -749,6 +776,7 @@ async def _run_async(args, cfg: Config) -> int:
             language=cfg.stt_language,
             dry_run=not live,
             show_events=not args.quiet,
+            local_only=cfg.local_only,
         ),
     )
 
@@ -935,6 +963,10 @@ async def _voice_start(args, cfg: Config, decider, brain, out):
 
 def cmd_run(args) -> int:
     cfg = _config_from_args(args)
+    if not _prepare_local_only(cfg):
+        return 2
+    if cfg.local_only and getattr(args, "no_confirm", False):
+        print("note: local-only mode keeps confirmations on", flush=True)
     if args.voice or args.voice_file:
         from .audio import local_speech
 
@@ -1150,10 +1182,15 @@ def build_parser() -> argparse.ArgumentParser:
     r.add_argument("--voice-file", help="use a 16-bit WAV file as the microphone")
     r.add_argument(
         "--stt",
-        help="speech-to-text spec, e.g. openai:gpt-4o-mini-transcribe, deepseek:asr, or parakeet:v3 or "
+        help="speech-to-text spec, e.g. openai:gpt-4o-mini-transcribe, deepseek:asr, apple, or parakeet:v3 or "
         "whisper-local to keep the audio on this Mac (setup: the README section Voice that stays on your Mac)",
     )
     r.add_argument("--stt-language", metavar="CODE", help=STT_LANGUAGE_HELP)
+    r.add_argument(
+        "--local-only",
+        action="store_true",
+        help="keep every endpoint on this Mac (loopback only; no cloud Live or ChatGPT plan)",
+    )
     mode = r.add_mutually_exclusive_group()
     mode.add_argument("--dry-run", action="store_true", default=True, help="print commands, inject nothing (default)")
     mode.add_argument("--live", action="store_true", help="inject real input")
@@ -1223,6 +1260,9 @@ def build_parser() -> argparse.ArgumentParser:
     for key in ("provider", "decider", "stt", "config"):
         serve.add_argument("--" + key)
     serve.add_argument("--stt-language", metavar="CODE", help=STT_LANGUAGE_HELP)
+    serve.add_argument(
+        "--local-only", action="store_true", help="keep every endpoint on this Mac and require the brain token"
+    )
     serve.add_argument("--runs-dir", help="write a JSONL timing log per app session here (local only)")
     serve.add_argument("--pointer", help="pointer lane for `point` lines: dexter or dexter:ws://host:port/ws")
     serve.set_defaults(func=cmd_serve)
@@ -1446,9 +1486,12 @@ def exit_with_app(stdin=None) -> None:
 
 
 def cmd_serve(args):
+    from .local_only import LocalOnlyError
     from .server import serve
 
     cfg = _config_from_args(args)
+    if not _prepare_local_only(cfg):
+        return 2
     if getattr(args, "runs_dir", None):
         cfg.log_sessions = True
     print(interpreter_line(), flush=True)
@@ -1475,11 +1518,16 @@ def cmd_serve(args):
             print(f"error: {exc}", file=sys.stderr)
             return 2
     print(
-        f"brain listening on ws://{args.host}:{args.port}/v1/session (provider={cfg.provider} decider={cfg.decider})",
+        f"brain listening on ws://{args.host}:{args.port}/v1/session (provider={cfg.provider} decider={cfg.decider}"
+        + ("; local-only, token required" if cfg.local_only else "")
+        + ")",
         flush=True,
     )
     try:
         asyncio.run(serve(args.host, args.port, cfg))
+    except LocalOnlyError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
     except OSError as exc:
         # 48 on macOS, 98 on Linux; Windows sockets report WSAEADDRINUSE (10048).
         if exc.errno in (errno.EADDRINUSE, getattr(errno, "WSAEADDRINUSE", None)):

@@ -10,6 +10,7 @@
                           only when DeepSeek is the model, see cli.serve_notes)
   parakeet:v3, canary:180m-flash, whisper:small, whisper:turbo
                           a speech model on this computer, no key (audio/local_speech.py)
+  apple                   the macOS app transcribes on device; the brain does not send audio
   fake:<text>             returns fixed text (tests)
 
 `stt_language` (config, `--stt-language`) is an ISO 639-1 code such as "es"
@@ -132,6 +133,12 @@ class OpenAITranscription:
     async def transcribe(self, pcm: bytes, rate: int) -> str:
         if not self._key and self.vendor not in KEYLESS_VENDORS:
             raise MissingSTTKey(self.name)
+        from ..local_only import LocalOnlyError, guard
+
+        try:
+            guard(self.base_url, f"the speech-to-text endpoint for {self.name}")
+        except LocalOnlyError as exc:
+            raise RuntimeError(str(exc)) from None
         t0 = time.perf_counter()
         data = self.form()
         self.last_request = data
@@ -181,6 +188,12 @@ class GeminiTranscription:
             ],
             "generationConfig": {"temperature": 0.0, "maxOutputTokens": 256},
         }
+        from ..local_only import LocalOnlyError, guard
+
+        try:
+            guard(self.base_url, f"the speech-to-text endpoint for {self.name}")
+        except LocalOnlyError as exc:
+            raise RuntimeError(str(exc)) from None
         t0 = time.perf_counter()
         resp = await client(self.base_url).post(
             f"{self.base_url}/models/{self.model}:generateContent",
@@ -198,6 +211,18 @@ class GeminiTranscription:
             if part.get("text") and not part.get("thought")
         ]
         return "".join(parts).strip()
+
+
+class ClientSpeech:
+    """On-device recognition happens in the macOS app. Audio must not be uploaded."""
+
+    name = "apple"
+
+    async def transcribe(self, pcm: bytes, rate: int) -> str:
+        raise RuntimeError(
+            "local-only mode: speech is transcribed on this Mac by the app "
+            "(Apple Speech, on device). The brain will not send audio to a speech service."
+        )
 
 
 class LocalURLError(ValueError):
@@ -362,8 +387,14 @@ def voice_stays_local(config: Config) -> bool:
 def make_stt(spec: str, config: Config) -> STT:
     vendor, model = split_spec(spec)
     language = getattr(config, "stt_language", "")
+    if getattr(config, "local_only", False):
+        from ..local_only import enforce_stt
+
+        enforce_stt(spec, config)
     if vendor == "fake":
         return FakeSTT(model)
+    if vendor == "apple":
+        return ClientSpeech()
     if vendor == LOCAL_VENDOR:
         return LocalWhisper(model, config.base_url_unchecked(LOCAL_VENDOR), language)
     if vendor in {"openai", "groq", "openai-compatible"}:

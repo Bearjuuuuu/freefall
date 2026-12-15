@@ -216,6 +216,12 @@ class DexterPointer:
 
     # ------------------------------------------------------------ socket
     async def _open(self):
+        from ..local_only import LocalOnlyError, guard
+
+        try:
+            guard(self.url, "the Dexter pointer server")
+        except LocalOnlyError as exc:
+            raise PointerError(str(exc)) from None
         if self._connect is not None:
             return await self._connect(self.url)
         from websockets.asyncio.client import connect

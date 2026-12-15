@@ -109,6 +109,9 @@ class OpenAIRealtimeBackend:
 
     async def connect(self, system: str, tools: Sequence[ToolSpec]) -> None:
         url = self.url()
+        from ..local_only import guard
+
+        guard(url, "the live voice endpoint")
         self._cm = connect(
             url,
             ssl=ssl.create_default_context(cafile=certifi.where()),

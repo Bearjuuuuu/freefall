@@ -202,14 +202,16 @@ struct PopoverView: View {
         HStack(spacing: 8) {
             Circle().fill(state.live ? P.canopy : P.ink3).frame(width: 6, height: 6)
             VStack(alignment: .leading, spacing: 1) {
-                Text("Live").font(T.label).foregroundStyle(P.ink)
-                Text(state.live ? (state.liveDetail ?? "Listening and watching") : "Talk while it watches and acts")
+                Text(state.localOnly ? "Voice chat" : "Live").font(T.label).foregroundStyle(P.ink)
+                Text(state.localOnly
+                     ? (state.live ? (state.liveDetail ?? "Listening on this Mac") : "Hands-free, on this Mac")
+                     : (state.live ? (state.liveDetail ?? "Listening and watching") : "Talk while it watches and acts"))
                     .font(T.caption).foregroundStyle(P.ink2).lineLimit(1)
             }
             Spacer()
             Toggle("", isOn: Binding(get: { state.live }, set: { state.setLive($0) }))
                 .toggleStyle(.switch).controlSize(.small).labelsHidden()
-                .accessibilityLabel("Live mode")
+                .accessibilityLabel(state.localOnly ? "Voice chat" : "Live mode")
         }
     }
 

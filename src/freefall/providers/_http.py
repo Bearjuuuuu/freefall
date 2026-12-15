@@ -28,8 +28,21 @@ def _origin(url: str) -> str:
     return f"{target.scheme}://{target.netloc.decode('ascii')}"
 
 
+def _guard_remote(url: str) -> None:
+    """When local-only is armed, refuse a URL that is not on this Mac."""
+    if not url:
+        return
+    from ..local_only import LocalOnlyError, guard
+
+    try:
+        guard(url, "a model or decision endpoint")
+    except LocalOnlyError as exc:
+        raise ProviderError(str(exc)) from None
+
+
 def client(base_url: str = "") -> httpx.AsyncClient:
     """One pooled client per base URL and event loop so TLS sessions are reused."""
+    _guard_remote(base_url)
     loop = asyncio.get_running_loop()
     entry = _clients.get(base_url)
     if entry is None or entry[0] is not loop or entry[1].is_closed:
@@ -98,6 +111,7 @@ async def sse_json(
     base_url: str = "",
 ) -> AsyncIterator[dict[str, Any]]:
     """POST `payload` and yield each SSE `data:` JSON object as it arrives."""
+    _guard_remote(url)
     c = client(base_url or _origin(url))
     async with c.stream("POST", url, headers=headers, json=payload) as resp:
         if timing:
@@ -132,6 +146,7 @@ async def sse_json(
 async def post_json(
     url: str, *, headers: dict[str, str], payload: dict[str, Any], base_url: str = "", timeout: float | None = None
 ) -> dict[str, Any]:
+    _guard_remote(url)
     c = client(base_url or _origin(url))
     resp = await c.post(url, headers=headers, json=payload, timeout=timeout or DEFAULT_TIMEOUT)
     if resp.status_code >= 400:
