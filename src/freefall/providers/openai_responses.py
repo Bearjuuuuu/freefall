@@ -54,7 +54,13 @@ class OpenAIResponses:
         key = self.api_key or os.environ.get("OPENAI_API_KEY")
         if not key:
             raise ProviderError("no OpenAI API key (set OPENAI_API_KEY)")
-        async with httpx.AsyncClient(timeout=60) as client:
+        from ..config import _is_loopback
+        from ._http import _guard_remote
+
+        _guard_remote(self.base_url)
+        # A loopback model must not be sent through HTTP_PROXY.
+        host = httpx.URL(self.base_url).host
+        async with httpx.AsyncClient(timeout=60, trust_env=not _is_loopback(host)) as client:
             async with client.stream(
                 "POST",
                 f"{self.base_url}/responses",

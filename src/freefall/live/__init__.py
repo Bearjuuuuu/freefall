@@ -29,6 +29,10 @@ LIVE_VENDORS = {
 
 
 def make_backend(spec: str | None, config, **kw) -> LiveBackend:
+    if getattr(config, "local_only", False):
+        from ..local_only import enforce_live
+
+        enforce_live(spec or DEFAULT_LIVE, config)
     vendor, model = split_spec(spec or DEFAULT_LIVE)
     mod = LIVE_VENDORS.get(vendor)
     if mod is None:

@@ -85,6 +85,11 @@ class Session:
         # display.
         self.capture_mode = "screen"
         self.confirmations = getattr(cfg, "confirmations", True)
+        if getattr(cfg, "local_only", False):
+            from ..local_only import arm
+
+            arm(True)
+            self.confirmations = True
         self.last_error = None
         self.capabilities = set()
         self.acted = []  # (t, verb, line) for every acknowledged mutating command
@@ -191,6 +196,15 @@ class Session:
         self.capture_mode = capture or ("app" if self.target_app else "screen")
         if data.get("confirmations") is False:
             self.confirmations = False
+        # A client asking for local-only against a normal brain is refused.
+        # A brain started with --local-only keeps Private mode and confirmations
+        # on even if the client asks to turn them off. With no target app,
+        # Private mode captures nothing.
+        if data.get("local_only") is True and not self.cfg.local_only:
+            raise ValueError("local-only mode: this brain was not started with --local-only")
+        if self.cfg.local_only:
+            self.capture_mode = "app"
+            self.confirmations = True
         await self.emit(
             "session.created",
             session=self.id,
@@ -429,6 +443,7 @@ class Session:
                 coordinate_space=cfg.coordinate_space,
                 guide=guide,
                 background=self.mode == "background",
+                local_only=self.cfg.local_only,
             ),
         )
         state_hint = {k: v for k, v in self.state.items() if k != "drive_consent"}
@@ -583,6 +598,15 @@ class Session:
     # ------------------------------------------------------------- live mode
     async def live_start(self, provider=None):
         from ..live import LiveAgent, ProviderGrounder, Resolver, make_backend
+
+        if self.cfg.local_only:
+            await self.emit(
+                "error",
+                code="local_only",
+                message="Live mode is off in local-only mode. Voice chat runs on this Mac.",
+            )
+            await self.emit("live.state", on=False, error="local-only mode")
+            return
 
         if self.live is not None or self.guard_tripped():
             return

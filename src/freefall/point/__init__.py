@@ -35,6 +35,13 @@ def pointer_url(spec: str, cfg: Config) -> str:
     if not url:
         raise PointerError("pointer dexter needs FREEFALL_DEXTER_URL (for example ws://127.0.0.1:8770/ws)")
     check_url(url)
+    if cfg.local_only:
+        from ..local_only import LocalOnlyError, require_loopback_url
+
+        try:
+            require_loopback_url(url, "the Dexter pointer server")
+        except LocalOnlyError as exc:
+            raise PointerError(str(exc)) from None
     if cleartext_remote(url) and not cfg.dexter_allow_cleartext:
         raise PointerError(
             f"{url} would send app frames to another host unencrypted. Use wss:// or an SSH tunnel to a "

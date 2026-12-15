@@ -67,7 +67,11 @@ class JevDecider:
             }
             evidence["frames"] = list(assets)
             body["assets"] = assets
-        async with httpx.AsyncClient(timeout=30) as client:
+        from ..config import _is_loopback
+        from ..local_only import guard
+
+        guard(self.base_url, "the Jev decision endpoint")
+        async with httpx.AsyncClient(timeout=30, trust_env=not _is_loopback(httpx.URL(self.base_url).host)) as client:
             response = await client.post(
                 f"{self.base_url}/{path}",
                 json=body,

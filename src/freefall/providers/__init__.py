@@ -53,6 +53,10 @@ def instantiate(module: Any, suffix: str, rest: str, config: Config, **extra: An
 
 def get_provider(spec: str, config: Config | None = None) -> Provider:
     config = config or Config()
+    if config.local_only:
+        from ..local_only import enforce_provider
+
+        enforce_provider(spec, config)
     vendor, model = split_spec(spec)
     mod_name = VENDORS.get(vendor)
     if mod_name is None:

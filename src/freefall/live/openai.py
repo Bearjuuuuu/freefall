@@ -106,6 +106,9 @@ class OpenAIRealtimeBackend:
         return {"type": "session.update", "session": session}
 
     async def connect(self, system: str, tools: Sequence[ToolSpec]) -> None:
+        from ..local_only import guard
+
+        guard(self.url(), "the live voice endpoint")
         self._cm = connect(
             self.url(),
             ssl=ssl.create_default_context(cafile=certifi.where()),

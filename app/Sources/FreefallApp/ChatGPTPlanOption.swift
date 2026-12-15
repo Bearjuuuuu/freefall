@@ -9,6 +9,7 @@ extension AppState {
     var useChatGPTPlan: Bool { provider == ChatGPTPlan.providerName }
 
     func setUseChatGPTPlan(_ on: Bool) {
+        if localOnly && on { return }
         guard on != useChatGPTPlan else { return }
         if on {
             defaults.set(provider, forKey: "providerBeforeChatGPT")

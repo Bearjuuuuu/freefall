@@ -90,9 +90,12 @@ struct SettingsView: View {
             Toggle(isOn: $state.confirmRisky) {
                 VStack(alignment: .leading, spacing: 2) {
                     Text("Ask before sending, deleting, paying or entering a password")
-                    Text("Everything else runs without asking. Off: Freefall never asks.").font(T.callout).foregroundStyle(P.ink2)
+                    Text(state.localOnly
+                         ? "Local-only mode keeps this on."
+                         : "Everything else runs without asking. Off: Freefall never asks.").font(T.callout).foregroundStyle(P.ink2)
                 }
             }
+            .disabled(state.localOnly)
             Stepper(value: $state.countdown, in: 1...10) {
                 HStack { Text("Countdown"); Spacer(); Text("\(state.countdown) s").font(T.mono.monospacedDigit()).foregroundStyle(P.ink2) }
             }
@@ -139,13 +142,13 @@ struct SettingsView: View {
                         state.model = BrainLaunch.provider(named: name).defaultModel
                         state.brainSettingsChanged()
                     })) {
-                        ForEach(BrainLaunch.providers, id: \.name) { Text($0.name).tag($0.name) }
-                    }.labelsHidden().frame(width: 110)
+                        ForEach(BrainLaunch.visibleProviders(localOnly: state.localOnly), id: \.name) { Text($0.name).tag($0.name) }
+                    }.labelsHidden().frame(width: state.localOnly ? 130 : 110)
                     TextField("", text: $state.model).font(T.mono).textFieldStyle(.roundedBorder).frame(width: 130)
                         .onSubmit { state.brainSettingsChanged() }
                 }
             }
-            ChatGPTPlanRow(state: state)
+            if !state.localOnly { ChatGPTPlanRow(state: state) }
         }
     }
 
@@ -203,10 +206,18 @@ struct SettingsView: View {
     var privacy: some View {
         Form {
             Section(header: FormHeader("What leaves your Mac")) {
+                Toggle(isOn: $state.localOnly) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Local-only")
+                        Text("Voice, screen and decisions stay on this Mac. Cloud models, Live mode and the ChatGPT plan are off. Private mode and confirmations stay on.")
+                            .font(T.callout).foregroundStyle(P.ink2)
+                    }
+                }
                 Picker("Share", selection: $state.captureMode) {
                     Text("Whole screen").tag(CaptureMode.screen)
                     Text("Private mode: one app").tag(CaptureMode.app)
                 }
+                .disabled(state.localOnly)
                 if state.captureMode == .app {
                     Picker("App to share", selection: $state.privateApp) {
                         Text("Pick an app").tag("")
@@ -214,9 +225,11 @@ struct SettingsView: View {
                     }
                 }
                 Text(state.sendingText + ".").font(T.callout).foregroundStyle(P.ink2)
-                Text(state.captureMode == .screen
-                     ? "Every window on the display you are using streams to the model while Freefall runs, plus your voice and the text of the app you are using."
-                     : "Only that app's windows are sent; everything else is blacked out, and Freefall reads and acts in that app only.")
+                Text(state.localOnly
+                     ? "Local-only shares one app. Until you pick it, nothing is captured. Speech is recognized on this Mac and replies use the Mac voice."
+                     : (state.captureMode == .screen
+                        ? "Every window on the display you are using streams to the model while Freefall runs, plus your voice and the text of the app you are using."
+                        : "Only that app's windows are sent; everything else is blacked out, and Freefall reads and acts in that app only."))
                     .font(T.callout).foregroundStyle(P.ink2)
             }
             Section(header: FormHeader("What the model sees")) {
@@ -274,15 +287,18 @@ struct SettingsView: View {
             Section(header: FormHeader("Voice")) {
                 LabeledContent("Microphone") { Text("System default").foregroundStyle(P.ink2) }
                 LabeledContent("Format") { Text("24 kHz mono, 40 ms chunks").font(T.mono).foregroundStyle(P.ink2) }
-                Text("The microphone opens while you hold the talk keys, and stays open while Live is on.").font(T.callout).foregroundStyle(P.ink2)
+                Text(state.localOnly
+                     ? "Local-only listens with Apple's on-device speech recognition. Hold the talk keys, or turn on Voice chat. Nothing is uploaded."
+                     : "The microphone opens while you hold the talk keys, and stays open while Live is on.")
+                    .font(T.callout).foregroundStyle(P.ink2)
             }
             Section(header: FormHeader("Spoken replies")) {
                 Toggle("Speak replies", isOn: $state.voiceOn)
                 Picker("Voice engine", selection: $state.voiceEngine) {
                     Text("On this Mac").tag(SpeechSettings.Engine.system)
-                    Text("OpenAI (cloud)").tag(SpeechSettings.Engine.openai)
+                    if !state.localOnly { Text("OpenAI (cloud)").tag(SpeechSettings.Engine.openai) }
                 }
-                .disabled(!state.voiceOn)
+                .disabled(!state.voiceOn || state.localOnly)
                 .onChange(of: state.voiceEngine) { _, _ in state.voiceName = "" }
                 Picker("Voice", selection: $state.voiceName) {
                     Text("Default").tag("")

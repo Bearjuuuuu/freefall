@@ -65,6 +65,9 @@ class BrainConfig:
     # here with feedback to use `open "App"`, and the rest of that turn is
     # skipped: its typing would land in the target app instead.
     background: bool = False
+    # Local-only: screen text is untrusted in the planner prompt as well as
+    # in the user context. Cloud Live is not used in this mode.
+    local_only: bool = False
 
 
 # Shortcuts the system handles, not the app in front (macOS names).
@@ -553,12 +556,13 @@ class Brain:
             elements_truncated=bool(table and table.truncated),
             guide=self.cfg.guide,
             background=self.cfg.background,
+            local_only=self.cfg.local_only,
         )
         self.feedback = []
         images = list(frames) + self.extra_images
         self.extra_images = []
         prompt = system_prompt(self.space, pointer=self.pointer is not None and not self.cfg.guide, elements=bool(table),
-                               guide=self.cfg.guide)
+                               guide=self.cfg.guide, local_only=self.cfg.local_only)
         messages = [Message("system", prompt), Message("user", context)]
         self.print(
             f"turn {turn}: frame #{frame.seq} age {1000 * (request_t - obs_t):.0f} ms, "

@@ -112,4 +112,23 @@ import Testing
         #expect(BrainLaunch.explain(logTail: "boom\nValueError: bad provider\n\n", port: 1) == "The brain stopped: ValueError: bad provider")
         #expect(BrainLaunch.explain(logTail: "", port: 1).contains("brain.log"))
     }
+
+    @Test func localOnlyCommandAddsTheFlagAndDropsCloudProviders() throws {
+        let files: Set<String> = ["/x/.venv/bin/python", "/x/pyproject.toml"]
+        let cmd = try BrainLaunch.command(
+            install: .init(python: "/x/.venv/bin/python", root: "/x"), bundlePath: app,
+            uvCandidates: [], host: "127.0.0.1", port: 8765, providerSpec: "ollama:qwen2.5vl:7b",
+            localOnly: true, exists: { files.contains($0) })
+        #expect(cmd.arguments.contains("--local-only"))
+        #expect(cmd.arguments.contains("--decider") && cmd.arguments.contains("local"))
+        #expect(cmd.arguments.contains("--stt") && cmd.arguments.contains("apple"))
+        let names = BrainLaunch.visibleProviders(localOnly: true).map(\.name)
+        #expect(names == ["Local", "LM Studio", "Demo"])
+        #expect(!BrainLaunch.allowsProvider("OpenAI", localOnly: true))
+        #expect(BrainLaunch.allowsProvider("Local", localOnly: true))
+        let env = BrainLaunch.childEnvironment(base: [:], keys: [:], localOnly: true)
+        #expect(env["FREEFALL_LOCAL_ONLY"] == "1")
+        #expect(BrainLaunch.childEnvironment(base: [:], keys: [:], localOnly: false)["FREEFALL_LOCAL_ONLY"] == "0")
+        #expect(BrainLaunch.childEnvironment(base: [:], keys: [:])["FREEFALL_LOCAL_ONLY"] == nil)
+    }
 }

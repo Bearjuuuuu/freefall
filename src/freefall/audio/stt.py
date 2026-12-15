@@ -4,6 +4,7 @@
   groq:<model>        any OpenAI-compatible transcription endpoint via base_urls
   openai-compatible:<model>  a local or self-hosted server; the key is optional
   gemini:<model>      Google Gemini generateContent with inline WAV audio
+  apple               the macOS app transcribes on device; the brain does not send audio
   fake:<text>         returns fixed text (tests)
 """
 from __future__ import annotations
@@ -53,6 +54,12 @@ class OpenAITranscription:
     async def transcribe(self, pcm: bytes, rate: int) -> str:
         if not self._key and self.vendor not in KEYLESS_VENDORS:
             raise RuntimeError(f"no API key for STT {self.name}")
+        from ..local_only import LocalOnlyError, guard
+
+        try:
+            guard(self.base_url, f"the speech-to-text endpoint for {self.name}")
+        except LocalOnlyError as exc:
+            raise RuntimeError(str(exc)) from None
         t0 = time.perf_counter()
         resp = await client(self.base_url).post(
             f"{self.base_url}/audio/transcriptions",
@@ -96,6 +103,12 @@ class GeminiTranscription:
             ],
             "generationConfig": {"temperature": 0.0, "maxOutputTokens": 256},
         }
+        from ..local_only import LocalOnlyError, guard
+
+        try:
+            guard(self.base_url, f"the speech-to-text endpoint for {self.name}")
+        except LocalOnlyError as exc:
+            raise RuntimeError(str(exc)) from None
         t0 = time.perf_counter()
         resp = await client(self.base_url).post(
             f"{self.base_url}/models/{self.model}:generateContent",
@@ -115,6 +128,18 @@ class GeminiTranscription:
         return "".join(parts).strip()
 
 
+class ClientSpeech:
+    """On-device recognition happens in the macOS app. Audio must not be uploaded."""
+
+    name = "apple"
+
+    async def transcribe(self, pcm: bytes, rate: int) -> str:
+        raise RuntimeError(
+            "local-only mode: speech is transcribed on this Mac by the app "
+            "(Apple Speech, on device). The brain will not send audio to a speech service."
+        )
+
+
 class FakeSTT:
     def __init__(self, text: str = ""):
         self.text = text
@@ -132,8 +157,14 @@ class FakeSTT:
 
 def make_stt(spec: str, config: Config) -> STT:
     vendor, model = split_spec(spec)
+    if getattr(config, "local_only", False):
+        from ..local_only import enforce_stt
+
+        enforce_stt(spec, config)
     if vendor == "fake":
         return FakeSTT(model)
+    if vendor == "apple":
+        return ClientSpeech()
     if vendor in {"openai", "groq", "openai-compatible"}:
         return OpenAITranscription(model, config.api_key(vendor), config.base_url(vendor), vendor)
     if vendor == "gemini":

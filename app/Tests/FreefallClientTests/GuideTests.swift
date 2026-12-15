@@ -203,6 +203,7 @@ final class FakeSink: PCMSink {
         #expect(Speech.make(SpeechSettings(), openAIKey: { "k" }) is SystemSpeech)
         #expect(Speech.make(SpeechSettings(engine: .openai), openAIKey: { "  " }) is SystemSpeech)
         #expect(Speech.make(SpeechSettings(engine: .openai, voice: "nova"), openAIKey: { "k" }) is OpenAISpeech)
+        #expect(Speech.make(SpeechSettings(engine: .openai, voice: "nova"), openAIKey: { "k" }, localOnly: true) is SystemSpeech)
         // freefall-client and other configs without speech stay silent.
         #expect(ClientSession(config: SessionConfig()).speaker == nil)
     }

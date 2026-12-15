@@ -5,6 +5,9 @@ import FreefallCore
 /// envelopes, binary frames are media. Callbacks arrive on the main queue.
 public final class BrainConnection: NSObject, URLSessionWebSocketDelegate {
     public let url: URL
+    /// Bearer token for a local-only brain. Nil unless that mode is on.
+    public let authorization: String?
+    public let localOnly: Bool
     public var onEvent: ((Envelope) -> Void)?
     public var onMedia: ((MediaFrame) -> Void)?
     public var onOpen: (() -> Void)?
@@ -15,10 +18,28 @@ public final class BrainConnection: NSObject, URLSessionWebSocketDelegate {
     public private(set) var sentFrames = 0
     public private(set) var sentEvents = 0
 
-    public init(url: URL) { self.url = url }
+    public init(url: URL, authorization: String? = nil, localOnly: Bool = false) {
+        self.url = url
+        self.authorization = authorization
+        self.localOnly = localOnly
+    }
 
     public func connect() {
-        let t = session.webSocketTask(with: url)
+        if localOnly && !LocalOnly.isLocal(url) {
+            DispatchQueue.main.async { self.onClose?(LocalOnly.refusedBrain) }
+            return
+        }
+        var request = URLRequest(url: url)
+        if localOnly {
+            guard let authorization, !authorization.isEmpty else {
+                DispatchQueue.main.async {
+                    self.onClose?("Local-only mode: the brain token is missing. Quit any brain left running, then start Freefall again.")
+                }
+                return
+            }
+            request.setValue("Bearer \(authorization)", forHTTPHeaderField: "Authorization")
+        }
+        let t = session.webSocketTask(with: request)
         t.maximumMessageSize = 16 << 20
         task = t
         t.resume()

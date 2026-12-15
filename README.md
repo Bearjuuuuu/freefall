@@ -342,7 +342,44 @@ While Freefall runs, it streams your screen to the model you pick, like other sc
 | Live model (Google by default, or OpenAI) | Voice and screen | While Live is on: about 1 frame a second while you talk |
 | OpenAI, if its key is saved | Push-to-talk audio; the action and frame for the safety check | Per push to talk; per click or typed text |
 
-A local model keeps it all on your Mac. Settings > Privacy switches between the whole screen and Private mode.
+A local model keeps it all on your Mac. Settings > Privacy switches between the whole screen and Private mode. **Local-only** mode, below, is the switch that refuses every path off the Mac.
+
+## Local-only mode
+
+Settings > Privacy > **Local-only** keeps Freefall on this Mac. The same switch is `local_only` in the config file, `FREEFALL_LOCAL_ONLY=1`, or `freefall serve --local-only`. It is off unless you turn it on. A `freefall.toml` sitting in the working directory cannot turn it on or off.
+
+While it is on:
+
+- The model, the safety checker, speech-to-text, speech-out, Jev and the Dexter pointer must use a loopback address (`localhost`, `127.0.0.0/8` or `::1`). Anything else is refused, with a message that does not echo the URL.
+- The ChatGPT plan (Codex) and cloud Live providers (Gemini Live, OpenAI Realtime, Qwen) are off. The Live switch becomes **Voice chat**: on-device speech recognition, your local model, and the Mac voice. Hold Control-Space still works; voice chat is the hands-free loop, with turn-taking and barge-in. Risky actions still ask. Esc twice still stops everything.
+- The brain listens on a loopback address only and requires `Authorization: Bearer` with the token in `~/.freefall/brain-token` (mode 0600, created on first use). The app sends it. A client without the token is disconnected.
+- Private mode and confirmations stay on. Until you pick the one app to share, nothing is captured.
+- Speech in uses Apple's on-device recognizer (`SpeechAnalyzer` on macOS 26 when the language model is already installed, otherwise `SFSpeechRecognizer` with `requiresOnDeviceRecognition`). If that model is not installed, Freefall stops and tells you; it does not upload the audio and it does not download the model for you. Speech out is the system voice (`AVSpeechSynthesizer`). The OpenAI voice is not used.
+- Text on screen is untrusted in the planner, in Guide, and in voice chat. A page or email cannot change the task.
+
+The app's switch wins for the brain the app starts. The command line follows the config file and the flag.
+
+Ollama with a small vision model, and the offline checker:
+
+```toml
+local_only = true
+provider = "ollama:qwen2.5vl:7b"
+decider = "local"
+stt = "apple"
+confirmations = true
+
+[base_urls]
+ollama = "http://127.0.0.1:11434/v1"
+```
+
+`stt = "apple"` means the macOS app transcribes. The brain will not accept audio for that spec. A loopback OpenAI-compatible server (`stt = "openai-compatible:whisper"` and `base_urls.openai-compatible = "http://127.0.0.1:8000/v1"`) is the command-line alternative. LM Studio is `lmstudio:<model>` on `http://127.0.0.1:1234/v1`, or the LM Studio row in the app's model picker while Local-only is on.
+
+```bash
+ollama pull qwen2.5vl:7b
+freefall serve --local-only --provider ollama:qwen2.5vl:7b --decider local --stt apple
+```
+
+Then in the app pick **Local**, model `qwen2.5vl:7b`, turn **Local-only** on, and choose the one app to share. Voice chat replaces Live. This does not stop Ollama itself, or macOS, from opening their own connections.
 
 ## Safety
 
@@ -364,7 +401,7 @@ Report vulnerabilities privately; see [SECURITY.md](SECURITY.md).
 
 **Where do my keys go?** The app keeps them in your login Keychain and passes the ones the brain needs (your model's key, the Live model's key, and OpenAI's for voice) to the brain it starts, as environment variables of that one process. A brain you start yourself, and the command line, read your environment instead. Keys are never written to files or logs, and provider errors that echo a key back are scrubbed before they are shown or logged.
 
-**What leaves my Mac?** Your whole screen while Freefall runs (or one app's windows in Private mode), your voice while you hold ⌃Space or while Live is on, and the text of the app you are using, sent to the providers you picked. See [What leaves your computer](#what-leaves-your-computer). There is no telemetry. Pick a local model if nothing should leave the machine.
+**What leaves my Mac?** Your whole screen while Freefall runs (or one app's windows in Private mode), your voice while you hold ⌃Space or while Live is on, and the text of the app you are using, sent to the providers you picked. See [What leaves your computer](#what-leaves-your-computer). There is no telemetry. [Local-only mode](#local-only-mode) refuses every endpoint that is not on this Mac, including cloud Live and the ChatGPT plan, and keeps speech on the device.
 
 **Will it take over my mouse?** Only in Drive mode, which you have to allow in Settings. Dry-run posts nothing, and Background acts in your apps while your pointer stays put. Esc twice stops everything in every mode.
 

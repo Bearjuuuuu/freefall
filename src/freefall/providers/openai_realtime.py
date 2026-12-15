@@ -42,6 +42,12 @@ class OpenAIRealtime:
             + "/realtime?"
             + urlencode({"model": self.model})
         )
+        from ..local_only import LocalOnlyError, guard
+
+        try:
+            guard(url, "the OpenAI Realtime endpoint")
+        except LocalOnlyError as exc:
+            raise ProviderError(str(exc)) from None
         async with connect(
             url,
             ssl=ssl.create_default_context(cafile=certifi.where()),

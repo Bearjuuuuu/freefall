@@ -134,15 +134,24 @@ public final class MicStreamer {
     var chunker = PCMChunker()
     public var onChunk: ((Data) -> Void)?
     public var onLevel: ((Double) -> Void)?
+    /// The microphone's own buffers, before they are resampled. On-device
+    /// speech recognition appends these; nothing else reads them.
+    public var onBuffer: ((AVAudioPCMBuffer) -> Void)?
     public private(set) var running = false
 
     public init() {}
 
     public static var permission: AVAuthorizationStatus { AVCaptureDevice.authorizationStatus(for: .audio) }
 
-    public func start() throws {
+    public func start(echoCancellation: Bool = false) throws {
         guard !running else { return }
         let input = engine.inputNode
+        if echoCancellation {
+            // Voice processing cancels the speaker in the mic, so barge-in
+            // does not treat Freefall's own voice as the user. Ignored when
+            // this Mac does not offer it.
+            try? input.setVoiceProcessingEnabled(true)
+        }
         let fmt = input.outputFormat(forBus: 0)
         converter = PCMConverter(from: fmt)
         input.installTap(onBus: 0, bufferSize: 1024, format: fmt) { [weak self] buf, _ in self?.handle(buf) }
@@ -160,6 +169,7 @@ public final class MicStreamer {
 
     /// Public so tests can feed generated buffers without a microphone.
     public func handle(_ buf: AVAudioPCMBuffer) {
+        onBuffer?(buf)
         if converter == nil { converter = PCMConverter(from: buf.format) }
         guard let samples = converter?.convert(buf), !samples.isEmpty else { return }
         onLevel?(AudioLevel.level(samples))
