@@ -82,6 +82,7 @@ CWD_CONFIG_UNTRUSTED = frozenset(
         "risk_timeout_s",
         "risk_fast_path",
         "confirmations",
+        "local_only",
         "pointer",
         "dexter_url",
         "dexter_allow_cleartext",
@@ -163,6 +164,10 @@ class Config:
     provider: str = "openrouter:google/gemini-3.1-flash-lite"
     decider: str = "openai:gpt-6-luna"
     dry_run: bool = True
+    # Opt-in. While on, every endpoint must be loopback, cloud Live and the
+    # ChatGPT plan are refused, and confirmations cannot be turned off.
+    # A working-directory config cannot set this (CWD_CONFIG_UNTRUSTED).
+    local_only: bool = False
 
     # capture
     max_edge: int = 1280
@@ -264,6 +269,13 @@ class Config:
 
     def base_url(self, vendor: str) -> str:
         url = self.base_url_unchecked(vendor)
+        if url and self.local_only:
+            from .local_only import LocalOnlyError, require_loopback_url
+
+            try:
+                require_loopback_url(url, f"the base URL for {vendor!r}")
+            except LocalOnlyError as exc:
+                raise ValueError(str(exc)) from None
         if url:
             check_base_url(vendor, url)
         return url

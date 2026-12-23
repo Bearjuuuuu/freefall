@@ -36,6 +36,10 @@ DECIDERS: dict[str, str] = {
 
 def get_decider(spec: str, config: Config | None = None) -> Decider:
     config = config or Config()
+    if config.local_only:
+        from ..local_only import enforce_decider
+
+        enforce_decider(spec, config)
     kind, rest = split_spec(spec)
     mod_name = DECIDERS.get(kind)
     if mod_name is None:

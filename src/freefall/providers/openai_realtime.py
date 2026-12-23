@@ -37,6 +37,12 @@ class OpenAIRealtime:
         self.timing = StreamTiming()
         key = self.api_key or os.environ["OPENAI_API_KEY"]
         url = self.base_url.replace("https://", "wss://", 1) + "/realtime?" + urlencode({"model": self.model})
+        from ..local_only import LocalOnlyError, guard
+
+        try:
+            guard(url, "the OpenAI Realtime endpoint")
+        except LocalOnlyError as exc:
+            raise ProviderError(str(exc)) from None
         async with connect(
             url,
             ssl=ssl.create_default_context(cafile=certifi.where()),

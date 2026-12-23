@@ -14,6 +14,12 @@ public protocol SpeechEngine: AnyObject {
     func speak(_ text: String)
     /// Stop now and drop everything queued.
     func stop()
+    /// True while a line is still playing. Voice chat uses it for barge-in.
+    var isSpeaking: Bool { get }
+}
+
+extension SpeechEngine {
+    public var isSpeaking: Bool { false }
 }
 
 /// What the user picked in Settings > Voice.
@@ -45,10 +51,11 @@ public struct SpeechSettings: Equatable, Sendable {
 public enum Speech {
     /// The engine for these settings, or nil when voice is off. The cloud
     /// voice needs an OpenAI key; without one the on-device voice speaks.
-    public static func make(_ s: SpeechSettings, openAIKey: () -> String?) -> SpeechEngine? {
+    public static func make(_ s: SpeechSettings, openAIKey: () -> String?, localOnly: Bool = false) -> SpeechEngine? {
         guard s.enabled else { return nil }
         let local = SystemSpeech(voice: s.engine == .system ? s.voice : nil, rate: s.rate)
-        if s.engine == .openai, let key = openAIKey()?.trimmingCharacters(in: .whitespacesAndNewlines), !key.isEmpty {
+        // Local-only mode never calls the cloud voice, even if it was selected.
+        if !localOnly, s.engine == .openai, let key = openAIKey()?.trimmingCharacters(in: .whitespacesAndNewlines), !key.isEmpty {
             let voice = s.voice.flatMap { SpeechSettings.cloudVoices.contains($0) ? $0 : nil } ?? "alloy"
             return OpenAISpeech(key: key, voice: voice, rate: s.rate, fallback: local)
         }
@@ -87,6 +94,8 @@ public final class SystemSpeech: SpeechEngine {
     }
 
     public func stop() { synth.stopSpeaking(at: .immediate) }
+
+    public var isSpeaking: Bool { synth.isSpeaking }
 
     /// Installed voices for the Settings picker: (identifier, "Name (language)").
     public static var voices: [(id: String, name: String)] {

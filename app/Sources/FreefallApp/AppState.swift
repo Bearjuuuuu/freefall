@@ -141,7 +141,10 @@ final class AppState: ObservableObject {
     @Published var driveConsent: Bool { didSet { defaults.set(driveConsent, forKey: "driveConsent"); if !driveConsent && mode == .drive { mode = .background } } }
     /// Ask before sending, deleting, paying or entering credentials (default
     /// on). Off: Freefall never asks. Sent to the brain in session.create.
-    @Published var confirmRisky: Bool { didSet { defaults.set(confirmRisky, forKey: "confirmRisky"); captureChanged(oldValue != confirmRisky) } }
+    @Published var confirmRisky: Bool { didSet {
+        if localOnly && !confirmRisky { confirmRisky = true; return }
+        defaults.set(confirmRisky, forKey: "confirmRisky"); captureChanged(oldValue != confirmRisky)
+    } }
     @Published var countdown: Int {
         didSet {
             let clamped = min(10, max(1, countdown))
@@ -176,7 +179,16 @@ final class AppState: ObservableObject {
     @Published var onboarded: Bool { didSet { defaults.set(onboarded, forKey: "onboarded") } }
     /// `screen` (default): the whole display goes to the model. `app`: Private
     /// mode, only `privateApp`'s windows.
-    @Published var captureMode: CaptureMode { didSet { defaults.set(captureMode.rawValue, forKey: "captureMode"); captureChanged(oldValue != captureMode) } }
+    @Published var captureMode: CaptureMode { didSet {
+        if localOnly && captureMode != .app { captureMode = .app; return }
+        defaults.set(captureMode.rawValue, forKey: "captureMode"); captureChanged(oldValue != captureMode)
+    } }
+    /// Opt-in. While on, voice and screen stay on this Mac: loopback brain,
+    /// on-device speech, Private mode and confirmations. Cloud Live is replaced
+    /// by voice chat.
+    @Published var localOnly: Bool {
+        didSet { applyLocalOnlyChange(from: oldValue) }
+    }
     @Published var privateApp: String { didSet { defaults.set(privateApp, forKey: "privateApp"); captureChanged(oldValue != privateApp && captureMode == .app) } }
     /// The companies the user accepted in the disclosure (what Freefall
     /// sends, and to whom). Stored as a set, so turning Live on or switching
@@ -223,7 +235,10 @@ final class AppState: ObservableObject {
 
     // Spoken replies (Settings > Voice). Applied to the next session.
     @Published var voiceOn: Bool { didSet { defaults.set(voiceOn, forKey: "voiceOn"); speechChanged() } }
-    @Published var voiceEngine: SpeechSettings.Engine { didSet { defaults.set(voiceEngine.rawValue, forKey: "voiceEngine"); speechChanged() } }
+    @Published var voiceEngine: SpeechSettings.Engine { didSet {
+        if localOnly && voiceEngine != .system { voiceEngine = .system; return }
+        defaults.set(voiceEngine.rawValue, forKey: "voiceEngine"); speechChanged()
+    } }
     @Published var voiceName: String { didSet { defaults.set(voiceName, forKey: "voiceName"); speechChanged() } }
     @Published var voiceRate: Double { didSet { defaults.set(voiceRate, forKey: "voiceRate"); speechChanged() } }
 
@@ -232,7 +247,9 @@ final class AppState: ObservableObject {
     var liveVoice: Bool { voiceOn && !quietSessions }
 
     var speechSettings: SpeechSettings {
-        SpeechSettings(enabled: voiceOn, engine: voiceEngine, voice: voiceName.isEmpty ? nil : voiceName, rate: voiceRate)
+        var settings = SpeechSettings(enabled: voiceOn, engine: voiceEngine, voice: voiceName.isEmpty ? nil : voiceName, rate: voiceRate)
+        if localOnly { settings.engine = .system }
+        return settings
     }
 
     /// The running session keeps its engine; swap it for the new settings.
@@ -330,6 +347,12 @@ final class AppState: ObservableObject {
     var forcedMode: InputMode?
     var session: ClientSession?
     let mic = MicStreamer()
+    /// False until init finishes, so the local-only observer does not restart
+    /// the brain while stored properties are still being filled in.
+    private var settingsReady = false
+    var voiceChat: LocalVoiceChat?
+    var onDevice: OnDeviceRecognizer?
+    var talkGeneration = 0
     var audioSeq: UInt32 = 0
     var confirmStarted: [String: Date] = [:]
     /// The brain session task and command ids belong to (set on connect).
@@ -383,6 +406,11 @@ final class AppState: ObservableObject {
         // Answers are written on screen; speaking them is opt-in (off until turned on).
         voiceOn = d.object(forKey: "voiceOn") as? Bool ?? false
         voiceEngine = SpeechSettings.Engine(rawValue: d.string(forKey: "voiceEngine") ?? "") ?? .system  // cloud is opt-in
+        if d.object(forKey: "localOnly") == nil {
+            localOnly = Self.savedConfigWantsLocalOnly()
+        } else {
+            localOnly = d.bool(forKey: "localOnly")
+        }
         voiceName = d.string(forKey: "voiceName") ?? ""
         voiceRate = d.object(forKey: "voiceRate") as? Double ?? 0.5
         pointerTolerance = PointerTolerance(rawValue: d.string(forKey: "pointerTolerance") ?? "") ?? .standard
@@ -401,6 +429,8 @@ final class AppState: ObservableObject {
         Theme.Buddy.speed = cursorSpeed  // didSet does not run in init
         overlay.drawing.setVisibleToModel(drawingsVisible)
         if !drawingOn { overlay.drawing.store.setPaused(true) }
+        if localOnly { clampLocalOnly() }
+        settingsReady = true
     }
 
     /// macOS's own shortcut table and enabled keyboards (read-only preferences).
@@ -410,6 +440,66 @@ final class AppState: ObservableObject {
     static var keyboardSources: Int {
         SystemShortcuts.keyboardSources(
             UserDefaults(suiteName: "com.apple.HIToolbox")?.array(forKey: "AppleEnabledInputSources") as? [[String: Any]])
+    }
+
+    /// First launch only: a user config that already opted in starts the switch on.
+    static func savedConfigWantsLocalOnly() -> Bool {
+        let url = FileManager.default.homeDirectoryForCurrentUser
+            .appendingPathComponent(".config/freefall/config.toml")
+        guard let text = try? String(contentsOf: url, encoding: .utf8) else { return false }
+        return LocalOnly.requestsLocalOnly(configText: text)
+    }
+
+    /// Keep the guarantees while the switch is on. Does not restart the brain.
+    private func clampLocalOnly() {
+        guard localOnly else { return }
+        if defaults.object(forKey: "localOnlySavedConfirm") == nil {
+            defaults.set(confirmRisky, forKey: "localOnlySavedConfirm")
+            defaults.set(captureMode.rawValue, forKey: "localOnlySavedCapture")
+            defaults.set(provider, forKey: "localOnlySavedProvider")
+            defaults.set(model, forKey: "localOnlySavedModel")
+            defaults.set(voiceEngine.rawValue, forKey: "localOnlySavedVoice")
+        }
+        if !confirmRisky { confirmRisky = true }
+        if captureMode != .app { captureMode = .app }
+        if voiceEngine != .system { voiceEngine = .system }
+        if !BrainLaunch.allowsProvider(provider, localOnly: true) {
+            provider = "Local"
+            model = BrainLaunch.provider(named: "Local").defaultModel
+        }
+    }
+
+    private func applyLocalOnlyChange(from old: Bool) {
+        defaults.set(localOnly, forKey: "localOnly")
+        guard settingsReady, localOnly != old else { return }
+        if old && live {
+            voiceChat?.stop()
+            voiceChat = nil
+            live = false
+            mic.stop()
+        } else if live {
+            endLive(notify: true)
+        }
+        if localOnly {
+            defaults.set(confirmRisky, forKey: "localOnlySavedConfirm")
+            defaults.set(captureMode.rawValue, forKey: "localOnlySavedCapture")
+            defaults.set(provider, forKey: "localOnlySavedProvider")
+            defaults.set(model, forKey: "localOnlySavedModel")
+            defaults.set(voiceEngine.rawValue, forKey: "localOnlySavedVoice")
+            clampLocalOnly()
+        } else {
+            if let saved = defaults.object(forKey: "localOnlySavedConfirm") as? Bool { confirmRisky = saved }
+            if let raw = defaults.string(forKey: "localOnlySavedCapture"), let mode = CaptureMode(rawValue: raw) {
+                captureMode = mode
+            }
+            if let name = defaults.string(forKey: "localOnlySavedProvider") { provider = name }
+            if let savedModel = defaults.string(forKey: "localOnlySavedModel") { model = savedModel }
+            if let raw = defaults.string(forKey: "localOnlySavedVoice"),
+               let engine = SpeechSettings.Engine(rawValue: raw) {
+                voiceEngine = engine
+            }
+        }
+        brainSettingsChanged()
     }
 
     var providerSpec: String { BrainLaunch.spec(provider: provider, model: model) }
@@ -443,7 +533,12 @@ final class AppState: ObservableObject {
     /// Live is on), and OpenAI when its key is saved (speech-to-text and the
     /// safety check).
     func recipients(includeLive: Bool) -> [String] {
-        Disclosure.recipients(provider: provider, model: model, liveProvider: includeLive ? LiveProviders.forApp(liveProvider) : nil,
+        if localOnly {
+            // No cloud speech, no cloud Live, and a saved OpenAI key is not used.
+            return Disclosure.recipients(provider: provider, model: model, liveProvider: nil,
+                                        openAIKey: false, localBaseURL: localBaseURL, voiceLocal: true)
+        }
+        return Disclosure.recipients(provider: provider, model: model, liveProvider: includeLive ? LiveProviders.forApp(liveProvider) : nil,
                               openAIKey: KeychainStore.has(account: "OPENAI_API_KEY"), localBaseURL: localBaseURL,
                               voiceLocal: voiceStaysLocal)
     }
@@ -525,7 +620,8 @@ final class AppState: ObservableObject {
     /// of that process only: the selected provider's, the Live model's, and
     /// OpenAI's (speech-to-text, safety checker). Read only for our own brain.
     var keyAccountsForBrain: [String] {
-        BrainLaunch.brainKeyAccounts(provider: provider, liveProvider: LiveProviders.forApp(liveProvider))
+        if localOnly { return [] }
+        return BrainLaunch.brainKeyAccounts(provider: provider, liveProvider: LiveProviders.forApp(liveProvider))
     }
 
     /// What to say when the app uses a brain it did not start.
@@ -571,6 +667,13 @@ final class AppState: ObservableObject {
             endLiveWithoutSession()
             return
         }
+        if localOnly && !LocalOnly.isLocal(url) {
+            let why = LocalOnly.refusedBrain
+            status = .unreachable(why)
+            brainNote = why
+            failPending(why)
+            return
+        }
         status = .connecting
         guard autoStartBrain, BrainLaunch.localEndpoint(url.absoluteString) != nil else {
             brainNote = brain.running ? nil : externalBrainNote  // keys are never pushed to a brain we did not start
@@ -604,7 +707,7 @@ final class AppState: ObservableObject {
         let accounts = self.keyAccountsForBrain
         let read = self.brainKeys
         self.brain.ensure(brainURL: url, providerSpec: self.providerSpec, arguments: self.brainArguments,
-                          keys: { read(accounts) }, done: done)
+                          localOnly: self.localOnly, keys: { read(accounts) }, done: done)
     }
 
     /// No session can open (the brain did not start, for example after a
@@ -665,10 +768,11 @@ final class AppState: ObservableObject {
         cfg.brainURL = url
         cfg.mode = effectiveMode
         cfg.driveConsent = driveConsent
-        cfg.captureMode = captureMode
-        cfg.targetApp = captureMode == .app ? sharedApp : nil  // Private mode: input and capture stay in that app
-        cfg.confirmations = confirmRisky
+        cfg.localOnly = localOnly
+        cfg.confirmations = localOnly ? true : confirmRisky
         cfg.confirmCountdown = Double(countdown)
+        cfg.captureMode = localOnly ? .app : captureMode
+        cfg.targetApp = cfg.captureMode == .app ? sharedApp : nil  // Private mode: input and capture stay in that app
         cfg.captureEnabled = disclosureAccepted
         cfg.pointerTolerance = pointerTolerance
         cfg.capture.includeOwnWindows = letModelSeeFreefall
@@ -700,7 +804,10 @@ final class AppState: ObservableObject {
             self.pendingText.removeAll()
             queued.forEach { self.session?.sendText($0.text, replay: $0.replay) }
             // A reconnect keeps Live on, unless the voice now stays on this Mac.
-            if self.live && !self.voiceKeptLocal && !self.voiceStaysLocal {
+            // Local-only voice chat is not the cloud Live session.
+            if self.live && self.localOnly {
+                // voice chat is already running in the app
+            } else if self.live && !self.voiceKeptLocal && !self.voiceStaysLocal {
                 s.startLive(provider: LiveProviders.forApp(self.liveProvider))
             } else if self.live {
                 self.endLive(notify: false)
@@ -721,7 +828,9 @@ final class AppState: ObservableObject {
         s.events.say = { [weak self] text in
             self?.demoSaid = text
             self?.showAnswer(text)
+            self?.voiceChat?.agentSpoke()
         }
+        s.events.onEscape = { [weak self] in self?.endVoice() }
         s.events.label = { [weak self] l in self?.label = BuddyState(label: l.label) }
         s.events.task = { [weak self] t in self?.taskUpdated(t) }
         s.events.commandDone = { [weak self] c, out in
@@ -812,14 +921,34 @@ final class AppState: ObservableObject {
 
     func stop() {
         pendingText.removeAll()  // a request still waiting for the brain is dropped too
+        endVoice()
         session?.userStop()
+    }
+
+    /// Esc twice, the stop button, or leaving voice chat. Does not cancel a
+    /// barge-in: that goes through `interruptTask` and keeps listening.
+    func endVoice() {
+        talkGeneration += 1
+        onDevice?.cancel()
+        onDevice = nil
+        listening = false
+        voiceChat?.stop()
+        voiceChat = nil
+        if live {
+            live = false
+            liveDetail = nil
+            mic.stop()
+            overlay.model.setMicLevel(0)
+        }
     }
 
     // MARK: - Live
 
     /// Live on: the mic streams continuously to the live model, which watches
     /// the screen and acts through the same safety gate and modes.
+    /// Local-only replaces that with voice chat on this Mac.
     func setLive(_ on: Bool) {
+        if localOnly { setVoiceChat(on); return }
         if on == live { return }
         if !on { wantsLive = false; endLive(notify: true); return }
         // Live streams the mic to its model: refused while the voice stays on
@@ -865,12 +994,50 @@ final class AppState: ObservableObject {
         overlay.model.set(state: .idle)
     }
 
+    /// Hands-free conversation. On-device speech, the local brain, the Mac voice.
+    func setVoiceChat(_ on: Bool) {
+        if on == (voiceChat != nil) { return }
+        if !on {
+            voiceChat?.stop()
+            voiceChat = nil
+            live = false
+            liveDetail = nil
+            mic.stop()
+            overlay.model.setMicLevel(0)
+            overlay.model.set(state: .idle)
+            return
+        }
+        guard disclosureAccepted else { wantsLive = true; needsDisclosure = true; showDisclosure(); return }
+        if listening { stopListening() }
+        let chat = LocalVoiceChat(mic: mic)
+        chat.onUtterance = { [weak self] text in self?.ask(text) }
+        chat.onPartial = { [weak self] text in self?.overlay.model.transcript(text) }
+        chat.onError = { [weak self] text in self?.overlay.model.showError(text) }
+        chat.onPhase = { [weak self] phase in
+            guard let self else { return }
+            self.liveDetail = phase == "listening" ? "Listening on this Mac" : phase == "speaking" ? "Speaking" : "Thinking"
+            let buddy: BuddyState = phase == "listening" ? .listening : phase == "speaking" ? .working : .thinking
+            self.overlay.model.set(state: buddy)
+        }
+        chat.stopSpeaking = { [weak self] in self?.session?.speaker?.stop() }
+        chat.cancelTurn = { [weak self] in self?.session?.interruptTask() }
+        chat.isSpeaking = { [weak self] in self?.session?.speaker?.isSpeaking ?? false }
+        voiceChat = chat
+        live = true
+        liveDetail = "Starting"
+        overlay.model.set(state: .listening)
+        if session == nil || status != .connected { if status != .connecting { connect() } }
+        chat.start()
+    }
+
     /// Push to talk: hold ⌃Space. In Live mode the mic is already open.
+    /// Local-only transcribes on device and sends text, never audio.
     func startListening() {
         session?.stopSpeaking()  // the talk shortcut silences Freefall at once
         guard !listening, !live else { return }
         guard disclosureAccepted else { needsDisclosure = true; showDisclosure(); return }
         if session == nil || status != .connected { connect() }
+        if localOnly { startOnDeviceTalk(); return }
         session?.resumeInput()
         mic.onLevel = { [weak self] lv in DispatchQueue.main.async { self?.overlay.model.setMicLevel(lv) } }
         mic.onChunk = { [weak self] c in
@@ -892,8 +1059,70 @@ final class AppState: ObservableObject {
         guard listening, !live else { return }
         mic.stop()
         listening = false
+        if localOnly {
+            onDevice?.finish()
+            overlay.model.set(state: .thinking)
+            return
+        }
         session?.endAudio()
         overlay.model.set(state: .thinking)
+    }
+
+    /// Hold-to-talk with Apple Speech. The recognizer is created after the
+    /// mic opens so the permission prompt has a moment to finish.
+    func startOnDeviceTalk() {
+        talkGeneration += 1
+        let generation = talkGeneration
+        session?.resumeInput()
+        mic.onLevel = { [weak self] lv in DispatchQueue.main.async { self?.overlay.model.setMicLevel(lv) } }
+        mic.onChunk = nil
+        mic.onBuffer = { [weak self] buf in self?.onDevice?.append(buf) }
+        mic.deviceID = chosenMicrophone
+        do {
+            try mic.start()
+            listening = true
+            overlay.model.set(state: .listening)
+        } catch {
+            overlay.model.showError("Microphone unavailable")
+            return
+        }
+        Task { [weak self] in
+            do {
+                let rec = try await OnDeviceSpeech.make()
+                DispatchQueue.main.async {
+                    guard let self, generation == self.talkGeneration, self.listening else { rec.cancel(); return }
+                    rec.onPartial = { text in DispatchQueue.main.async { self.overlay.model.transcript(text) } }
+                    rec.onFinal = { text in DispatchQueue.main.async { self.finishOnDeviceTalk(text, generation: generation) } }
+                    rec.onError = { text in DispatchQueue.main.async { self.failOnDeviceTalk(text, generation: generation) } }
+                    self.onDevice = rec
+                }
+            } catch {
+                let message = error.localizedDescription
+                DispatchQueue.main.async { self?.failOnDeviceTalk(message, generation: generation) }
+            }
+        }
+    }
+
+    func finishOnDeviceTalk(_ text: String, generation: Int) {
+        guard generation == talkGeneration else { return }
+        onDevice = nil
+        mic.onBuffer = nil
+        let said = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !said.isEmpty else {
+            overlay.model.showError("Didn't catch that")
+            overlay.model.set(state: .idle)
+            return
+        }
+        ask(said)
+    }
+
+    func failOnDeviceTalk(_ text: String, generation: Int) {
+        guard generation == talkGeneration else { return }
+        onDevice?.cancel()
+        onDevice = nil
+        if listening { mic.stop(); listening = false }
+        overlay.model.showError(text)
+        overlay.model.set(state: .idle)
     }
 
     // MARK: - Companion: microphone, answer, memory
@@ -974,6 +1203,7 @@ final class AppState: ObservableObject {
            rememberedTaskIDs.insert(t.task_id).inserted {
             remember(task: t.title)
         }
+        if localOnly, t.state == "done" || t.state == "stopped" { voiceChat?.taskFinished() }
         HistoryStore.save(tasks)
         demoProgress(t)
     }

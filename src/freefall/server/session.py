@@ -206,6 +206,11 @@ class Session:
         # until a client names one: the brain's own OS (platforms.py).
         self.platform = None
         self.app_notes = getattr(cfg, "app_notes", True)  # per-app notes in the prompt
+        if getattr(cfg, "local_only", False):
+            from ..local_only import arm
+
+            arm(True)
+            self.confirmations = True
         self.last_error = None
         self.capabilities = set()
         # (t, verb, line) per acknowledged mutating command, newest ACTION_TIMES_KEPT
@@ -338,6 +343,15 @@ class Session:
         self.platform = platform
         if data.get("app_notes") is False:
             self.app_notes = False
+        # A client asking for local-only against a normal brain is refused.
+        # A brain started with --local-only keeps Private mode and confirmations
+        # on even if the client asks to turn them off. With no target app,
+        # Private mode captures nothing.
+        if data.get("local_only") is True and not self.cfg.local_only:
+            raise ValueError("local-only mode: this brain was not started with --local-only")
+        if self.cfg.local_only:
+            self.capture_mode = "app"
+            self.confirmations = True
         await self.emit(
             "session.created",
             session=self.id,
@@ -675,6 +689,7 @@ class Session:
                 # draws (capability `draw`) gets shapes, cards and ink.
                 draw="draw" in self.capabilities and not self.local,
                 draw_visible="draw.visible" in self.capabilities and not self.local,
+                local_only=self.cfg.local_only,
             ),
         )
         if planning and not self.local and self.mode == "background" and resolve_platform(self.platform) == "macos":
@@ -906,6 +921,15 @@ class Session:
     # ------------------------------------------------------------- live mode
     async def live_start(self, provider=None, speak=False):
         from ..live import LiveAgent, ProviderGrounder, Resolver, make_backend
+
+        if self.cfg.local_only:
+            await self.emit(
+                "error",
+                code="local_only",
+                message="Live mode is off in local-only mode. Voice chat runs on this Mac.",
+            )
+            await self.emit("live.state", on=False, error="local-only mode")
+            return
 
         if self.live is not None or self.guard_tripped():
             return

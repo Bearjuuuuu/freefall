@@ -84,13 +84,17 @@ public enum BrainLaunch {
     /// where its key came from, plus the exit-with-app switch: the brain quits
     /// when the app closes its stdin, so a crashed app never leaves a brain
     /// with stale keys behind.
-    public static func childEnvironment(base: [String: String], keys: [String: String]) -> [String: String] {
+    public static func childEnvironment(base: [String: String], keys: [String: String],
+                                        localOnly: Bool? = nil) -> [String: String] {
         var env = base
         let given = keys.filter { !$0.value.isEmpty }
         for (k, v) in given { env[k] = v }
         env["FREEFALL_APP_KEYS"] = given.keys.sorted().joined(separator: ",")
         env["FREEFALL_EXIT_WITH_APP"] = "1"
         env["PYTHONUNBUFFERED"] = "1"
+        // The app's switch wins over ~/.config/freefall/config.toml for the
+        // brain this app starts. nil leaves the variable unset (tests, CLI).
+        if let localOnly { env["FREEFALL_LOCAL_ONLY"] = localOnly ? "1" : "0" }
         return env
     }
 
@@ -132,6 +136,22 @@ public enum BrainLaunch {
 
     public static func provider(named name: String) -> Provider {
         providers.first { $0.name.lowercased() == name.lowercased() } ?? providers[0]
+    }
+
+    /// While local-only is on, the picker offers on-Mac models only. LM Studio
+    /// is hidden the rest of the time so the default list stays as it was.
+    public static func visibleProviders(localOnly: Bool) -> [Provider] {
+        guard localOnly else { return providers }
+        return [
+            provider(named: "Local"),
+            Provider(name: "LM Studio", vendor: "lmstudio", keyAccount: nil,
+                     defaultModel: "qwen2.5-vl", keyHint: "Runs on this Mac with LM Studio, no key needed"),
+            provider(named: "Demo"),
+        ]
+    }
+
+    public static func allowsProvider(_ name: String, localOnly: Bool) -> Bool {
+        visibleProviders(localOnly: localOnly).contains { $0.name.lowercased() == name.lowercased() }
     }
 
     /// "OpenRouter" + "google/gemini-3.1-flash-lite" -> "openrouter:google/gemini-3.1-flash-lite".
@@ -255,9 +275,15 @@ public enum BrainLaunch {
     /// the repo. `exists` is injected for tests.
     public static func command(install: Install?, bundlePath: String, uvCandidates: [String],
                                host: String, port: Int, providerSpec: String, extraArguments: [String] = [],
+                               localOnly: Bool = false,
                                exists: (String) -> Bool) throws -> Command {
-        let serve = ["-m", "freefall.cli", "serve", "--host", host, "--port", String(port), "--provider", providerSpec]
+        var serve = ["-m", "freefall.cli", "serve", "--host", host, "--port", String(port), "--provider", providerSpec]
             + extraArguments
+        if localOnly {
+            // The checker stays offline and speech stays in the app. The
+            // provider spec is whatever local model the user picked.
+            serve += ["--local-only", "--decider", "local", "--stt", "apple"]
+        }
         return try pythonCommand(serve, install: install, bundlePath: bundlePath, uvCandidates: uvCandidates,
                                  exists: exists)
     }

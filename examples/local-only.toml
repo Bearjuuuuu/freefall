@@ -1,0 +1,25 @@
+# Local-only mode. Copy to ~/.config/freefall/config.toml
+# or pass: freefall serve --config examples/local-only.toml --local-only
+#
+# Nothing Freefall sends may leave this Mac. Cloud models, the ChatGPT plan
+# and cloud Live providers are refused. Speech in the app is on-device
+# (stt = "apple"); the brain does not upload audio.
+
+local_only = true
+provider = "ollama:qwen2.5vl:7b"
+decider = "local"
+stt = "apple"
+confirmations = true
+
+[base_urls]
+ollama = "http://127.0.0.1:11434/v1"
+
+# Command-line speech, if you are not using the app's on-device recognizer:
+# stt = "whisper-local"
+# or an on-device model already downloaded on this computer:
+# stt = "parakeet:v3"
+#
+# LM Studio instead of Ollama:
+# provider = "lmstudio:qwen2.5-vl"
+# [base_urls]
+# lmstudio = "http://127.0.0.1:1234/v1"

@@ -116,6 +116,9 @@ class BrainConfig:
     # refused here with feedback, and the rest of that turn is skipped: its
     # typing would land in the target app instead.
     background: bool = False
+    # Local-only: screen text is untrusted in the planner prompt as well as
+    # in the user context. Cloud Live is not used in this mode.
+    local_only: bool = False
 
 
 # Shortcuts the system handles, not the app in front, per platform. Key names
@@ -1034,6 +1037,7 @@ class Brain:
             elements_truncated=bool(table and table.truncated),
             guide=self.cfg.guide,
             app_notes=self.app_notes.for_app(self.notes_app()) if self.app_notes else None,
+            local_only=self.cfg.local_only,
         )
         context = build_context(**parts)
         # Private hints (the user's memory) and per-app notes reach the model but never the run log.
@@ -1053,6 +1057,7 @@ class Brain:
             app_client=self.cfg.app_client,
             draw=self.cfg.draw,
             draw_visible=self.cfg.draw_visible,
+            local_only=self.cfg.local_only,
         )
         messages = [Message("system", prompt), Message("user", context)]
         self.print(

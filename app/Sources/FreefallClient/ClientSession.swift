@@ -58,6 +58,8 @@ public struct SessionConfig {
     /// on by default). Full-screen capture only: Private mode frames never
     /// hold the drawing layer.
     public var drawingsVisible = true
+    /// Local-only: loopback brain, on-device speech, confirmations and Private mode.
+    public var localOnly = false
     public init() {}
 }
 
@@ -94,6 +96,8 @@ public struct SessionEvents {
     public var axQuery: (AXQuery, Int, Double) -> Void = { _, _, _ in }  // (query, elements, ms)
     /// A point or ink line was shown on the overlay.
     public var guide: (GuideMark) -> Void = { _ in }
+    /// Esc twice, or the stop button. Voice chat ends here; a barge-in does not.
+    public var onEscape: () -> Void = {}
     public init() {}
 }
 
@@ -179,7 +183,9 @@ public final class ClientSession {
         executor = Executor(mode: config.mode, targetApp: config.targetApp, clock: clock)
         executor.restrictClicksToTarget = config.captureMode.restrictsClicks(targetApp: config.targetApp)
         simulation.targetApp = config.targetApp  // element commands check the target even in dry-run
-        connection = BrainConnection(url: config.brainURL)
+        connection = BrainConnection(url: config.brainURL,
+                                     authorization: config.localOnly ? LocalOnly.token() : nil,
+                                     localOnly: config.localOnly)
         history = FrameHistory(staleMs: config.staleMs)
         if let s = config.speech { setSpeech(s, key: config.speechKey) }
     }
@@ -187,7 +193,7 @@ public final class ClientSession {
     /// Swap the voice (Settings > Voice changed): stops the old one first.
     public func setSpeech(_ settings: SpeechSettings?, key: () -> String?) {
         speaker?.stop()
-        speaker = settings.flatMap { Speech.make($0, openAIKey: key) }
+        speaker = settings.flatMap { Speech.make($0, openAIKey: key, localOnly: config.localOnly) }
         if let cloud = speaker as? OpenAISpeech {
             cloud.onError = { [weak self] m in DispatchQueue.main.async { self?.events.log(m) } }
         }
@@ -285,6 +291,7 @@ public final class ClientSession {
         var data = (try? JSONValue.from(create)) ?? [:]
         if case .object(var o) = data {
             o["drive_consent"] = .bool(config.driveConsent)
+            if config.localOnly { o["local_only"] = .bool(true) }
             data = .object(o)
         }
         connection.send(Envelope(type: EventType.sessionCreate, ts: clock.now(), data: data))
@@ -1056,12 +1063,30 @@ public final class ClientSession {
             halt(nack: .escape)
             stopped = true
             overlay?.model.set(state: .paused, text: "Stopped")
+            events.onEscape()
         }
     }
 
     public func userStop() {
         stopped = true
         halt(nack: .escape)
+        events.onEscape()
+    }
+
+    /// Stop the task in progress without ending the session. Voice chat uses
+    /// this for barge-in: Esc twice still goes through `userStop`.
+    public func interruptTask() {
+        speaker?.stop()
+        let ids = ([inFlight] + queue.map { Optional($0) }).compactMap { $0?.cmd_id }
+        queue.removeAll()
+        inFlight = nil
+        busy = false
+        generation = UUID()
+        let released = work.sync {
+            simulation.releaseAll()
+            return executor.releaseAll()
+        }
+        send(EventType.inputNack, InputNack(scope: .userInput, cmdIDs: ids, released: released))
     }
 
     /// Cancel pending work, release held input, tell the brain.
