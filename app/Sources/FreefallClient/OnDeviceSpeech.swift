@@ -136,8 +136,9 @@ final class BufferRecognizer: OnDeviceRecognizer {
 
 #if FREEFALL_SPEECH_ANALYZER
 /// APIs follow Apple's SpeechAnalyzer documentation (macOS 26): a
-/// `SpeechTranscriber` module, `AnalyzerInput` from `AnalyzerInputConverter`,
-/// and results from `transcriber.results`. Models are not downloaded here.
+/// `SpeechTranscriber` module, audio converted to the analyzer format, and
+/// results from `transcriber.results`. `AnalyzerInputConverter` is macOS 27,
+/// so this converts with `AVAudioConverter`. Models are not downloaded here.
 @available(macOS 26, *)
 final class AnalyzerRecognizer: OnDeviceRecognizer {
     var onPartial: (String) -> Void = { _ in }
@@ -146,7 +147,8 @@ final class AnalyzerRecognizer: OnDeviceRecognizer {
 
     private let transcriber: SpeechTranscriber
     private let analyzer: SpeechAnalyzer
-    private let converter: AnalyzerInputConverter
+    private let format: AVAudioFormat
+    private var converter: AVAudioConverter?
     private let continuation: AsyncStream<AnalyzerInput>.Continuation
     private var analyzeTask: Task<Void, Never>?
     private var resultsTask: Task<Void, Never>?
@@ -159,38 +161,41 @@ final class AnalyzerRecognizer: OnDeviceRecognizer {
         let wanted = supported.identifier(.bcp47)
         guard installed.contains(where: { $0.identifier(.bcp47) == wanted }) else { return nil }
         let transcriber = SpeechTranscriber(locale: supported, preset: .transcription)
-        let format = await SpeechAnalyzer.bestAvailableAudioFormat(compatibleWith: [transcriber])
+        // nil: the locale's assets are not installed. Fall back to SFSpeechRecognizer.
+        guard let format = await SpeechAnalyzer.bestAvailableAudioFormat(compatibleWith: [transcriber]) else {
+            return nil
+        }
         return AnalyzerRecognizer(transcriber: transcriber, format: format, localeName: wanted)
     }
 
     private init(transcriber: SpeechTranscriber, format: AVAudioFormat, localeName: String) {
         self.transcriber = transcriber
+        self.format = format
         self.localeName = localeName
         let (stream, continuation) = AsyncStream<AnalyzerInput>.makeStream()
         self.continuation = continuation
         analyzer = SpeechAnalyzer(modules: [transcriber])
-        converter = AnalyzerInputConverter(analyzerFormat: format)
         resultsTask = Task { [weak self] in
             do {
                 for try await result in transcriber.results {
                     let text = String(result.text.characters)
                     let final = result.isFinal
-                    await MainActor.run {
+                    await MainActor.run { [weak self] in
                         guard let self else { return }
                         if final { self.onFinal(text) } else { self.onPartial(text) }
                     }
                 }
             } catch {
-                await MainActor.run { self?.onError(error.localizedDescription) }
+                await MainActor.run { [weak self] in self?.onError(error.localizedDescription) }
             }
         }
-        analyzeTask = Task { [analyzer] in
+        analyzeTask = Task { [weak self, analyzer] in
             do {
                 let last = try await analyzer.analyzeSequence(stream)
                 if let last {
                     try await analyzer.finalizeAndFinish(through: last)
                 } else {
-                    try await analyzer.cancelAndFinishNow()
+                    await analyzer.cancelAndFinishNow()
                 }
             } catch {
                 await MainActor.run { [weak self] in self?.onError(error.localizedDescription) }
@@ -201,9 +206,7 @@ final class AnalyzerRecognizer: OnDeviceRecognizer {
     func append(_ buffer: AVAudioPCMBuffer) {
         guard !finished else { return }
         do {
-            for input in try converter.convert(buffer, at: nil) {
-                continuation.yield(input)
-            }
+            continuation.yield(AnalyzerInput(buffer: try converted(buffer)))
         } catch {
             DispatchQueue.main.async { [weak self] in self?.onError(error.localizedDescription) }
         }
@@ -212,8 +215,8 @@ final class AnalyzerRecognizer: OnDeviceRecognizer {
     func finish() {
         guard !finished else { return }
         finished = true
-        if let tail = try? converter.flush() {
-            for input in tail { continuation.yield(input) }
+        if let tail = drainConverter() {
+            continuation.yield(AnalyzerInput(buffer: tail))
         }
         continuation.finish()
     }
@@ -224,7 +227,54 @@ final class AnalyzerRecognizer: OnDeviceRecognizer {
         analyzeTask?.cancel()
         resultsTask?.cancel()
         let analyzer = analyzer
-        Task { try? await analyzer.cancelAndFinishNow() }
+        Task { await analyzer.cancelAndFinishNow() }
+    }
+
+    /// The analyzer does not convert audio. Match the format it asked for.
+    private func converted(_ buffer: AVAudioPCMBuffer) throws -> AVAudioPCMBuffer {
+        if buffer.format == format { return buffer }
+        if converter == nil || converter?.inputFormat != buffer.format || converter?.outputFormat != format {
+            guard let made = AVAudioConverter(from: buffer.format, to: format) else {
+                throw OnDeviceSpeechError.unavailable(localeName)
+            }
+            // Priming would shift samples and desynchronize the analyzer's timestamps.
+            made.primeMethod = .none
+            converter = made
+        }
+        guard let converter else { throw OnDeviceSpeechError.unavailable(localeName) }
+        let ratio = format.sampleRate / max(buffer.format.sampleRate, 1)
+        let capacity = AVAudioFrameCount((Double(buffer.frameLength) * ratio).rounded(.up)) + 32
+        guard let out = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: max(capacity, 1)) else {
+            throw OnDeviceSpeechError.unavailable(localeName)
+        }
+        var consumed = false
+        var error: NSError?
+        let status = converter.convert(to: out, error: &error) { _, inputStatus in
+            if consumed {
+                inputStatus.pointee = .noDataNow
+                return nil
+            }
+            consumed = true
+            inputStatus.pointee = .haveData
+            return buffer
+        }
+        if status == .error {
+            throw error ?? OnDeviceSpeechError.unavailable(localeName)
+        }
+        return out
+    }
+
+    /// Samples the converter is still holding when the utterance ends.
+    private func drainConverter() -> AVAudioPCMBuffer? {
+        guard let converter else { return nil }
+        guard let out = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 1024) else { return nil }
+        var error: NSError?
+        let status = converter.convert(to: out, error: &error) { _, inputStatus in
+            inputStatus.pointee = .endOfStream
+            return nil
+        }
+        guard status != .error, out.frameLength > 0 else { return nil }
+        return out
     }
 }
 #endif
