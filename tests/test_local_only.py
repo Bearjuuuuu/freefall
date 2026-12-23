@@ -2,6 +2,7 @@
 
 import asyncio
 import stat
+import sys
 
 import pytest
 
@@ -171,8 +172,10 @@ def test_brain_token_and_session_rules(tmp_path, monkeypatch):
     assert not token_ok(None)
     assert not token_ok("not-the-token")
     assert ensure_token() == token
-    mode = (tmp_path / "sub" / "brain-token").stat().st_mode
-    assert stat.S_IMODE(mode) == 0o600
+    if sys.platform != "win32":
+        # Windows uses ACLs; the mode bits there are not the owner-only check.
+        mode = (tmp_path / "sub" / "brain-token").stat().st_mode
+        assert stat.S_IMODE(mode) == 0o600
 
     cfg = Config(local_only=True, provider="ollama:qwen2.5vl:7b", decider="local", stt="apple")
 
